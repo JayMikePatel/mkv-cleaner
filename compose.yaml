@@ -1,0 +1,23 @@
+services:
+  mkv-cleaner:
+    build:
+      context: .
+      dockerfile: Containerfile
+    image: localhost/mkv-cleaner:latest
+    container_name: mkv-cleaner
+    restart: unless-stopped
+    userns_mode: "keep-id"
+    extra_hosts:
+      - "host.containers.internal:host-gateway"
+    ports:
+      - "127.0.0.1:8787:8787"
+    env_file:
+      - .env
+    volumes:
+      # On RHEL with SELinux enforcing, add :Z or :z if needed for your ZFS mount context
+      - /tank/media:/tank/media:rw
+      - ./data:/data:rw
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: journald

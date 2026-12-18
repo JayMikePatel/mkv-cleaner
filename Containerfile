@@ -1,0 +1,52 @@
+# Multi-stage --release Rust build on Alpine to avoid host NVMe target/ bloat
+FROM rust:1.83-alpine AS builder
+
+RUN apk add --no-cache musl-dev pkgconfig perl make
+
+WORKDIR /build
+
+# Cache dependency compilation
+COPY Cargo.toml ./
+RUN mkdir -p src && echo 'fn main() {}' > src/main.rs && \
+    cargo build --release && \
+    rm -rf src
+
+# Build the actual binary
+COPY src ./src
+RUN touch src/main.rs && cargo build --release
+
+# Minimal runtime image with mkvmerge (MKVToolNix) and ffmpeg (audio-only compat fallback)
+FROM alpine:3.21
+
+RUN apk add --no-cache \
+    mkvtoolnix \
+    ffmpeg \
+    ca-certificates \
+    tzdata
+
+COPY --from=builder /build/target/release/mkv-cleaner /usr/local/bin/mkv-cleaner
+
+RUN mkdir -p /data /tank/media
+
+ENV RUST_LOG=mkv_cleaner=info \
+    LISTEN_ADDR=0.0.0.0:8787 \
+    MEDIA_ROOT=/tank/media \
+    DB_PATH=/data/mkv-cleaner.db \
+    DRY_RUN=true \
+    MAX_STREAMS=32 \
+    CLEAN_SCOPE=needed \
+    ADD_COMPAT_AUDIO=true \
+    PREFER_ORIGINAL_AUDIO=false \
+    WEBHOOK_DELAY_SECS=15 \
+    CATCHUP_INTERVAL_HOURS=24 \
+    SONARR_URL=http://host.containers.internal:8989 \
+    RADARR_URL=http://host.containers.internal:7878 \
+    JELLYFIN_URL=http://host.containers.internal:8096
+
+EXPOSE 8787
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD ["/usr/local/bin/mkv-cleaner", "--healthcheck"]
+
+ENTRYPOINT ["/usr/local/bin/mkv-cleaner"]
+CMD ["--serve"]
