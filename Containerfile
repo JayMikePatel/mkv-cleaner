@@ -1,5 +1,5 @@
 # Multi-stage --release Rust build on Alpine to avoid host NVMe target/ bloat
-FROM rust:1.83-alpine AS builder
+FROM docker.io/library/rust:1.99.1-alpine AS builder
 
 RUN apk add --no-cache musl-dev pkgconfig perl make
 
@@ -16,7 +16,7 @@ COPY src ./src
 RUN touch src/main.rs && cargo build --release
 
 # Minimal runtime image with mkvmerge (MKVToolNix) and ffmpeg (audio-only compat fallback)
-FROM alpine:3.21
+FROM docker.io/library/alpine:3.21
 
 RUN apk add --no-cache \
     mkvtoolnix \
