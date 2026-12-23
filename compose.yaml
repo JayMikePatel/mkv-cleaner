@@ -6,6 +6,7 @@ services:
     image: localhost/mkv-cleaner:latest
     container_name: mkv-cleaner
     restart: unless-stopped
+    stop_grace_period: 120s
     userns_mode: "keep-id"
     extra_hosts:
       - "host.containers.internal:host-gateway"

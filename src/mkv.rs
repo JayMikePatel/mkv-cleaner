@@ -4,10 +4,35 @@ use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use tokio::process::Command;
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct MkvInfo {
     #[serde(default)]
+    pub container: Container,
+    #[serde(default)]
     pub tracks: Vec<Track>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Container {
+    #[serde(default)]
+    pub properties: ContainerProperties,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ContainerProperties {
+    /// Total container duration in nanoseconds as reported by `mkvmerge -J`.
+    #[serde(default)]
+    pub duration: Option<u64>,
+}
+
+impl MkvInfo {
+    /// Total container duration in seconds, if present in `mkvmerge -J` output.
+    pub fn duration_secs(&self) -> Option<f64> {
+        self.container
+            .properties
+            .duration
+            .map(|ns| ns as f64 / 1_000_000_000.0)
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
