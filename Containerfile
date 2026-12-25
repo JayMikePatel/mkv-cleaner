@@ -11,7 +11,11 @@ RUN mkdir -p src && echo 'fn main() {}' > src/main.rs && \
     cargo build --release && \
     rm -rf src
 
+ARG GIT_SHA=unknown
+ENV GIT_SHA=${GIT_SHA}
+
 # Build the actual binary
+COPY build.rs ./
 COPY src ./src
 RUN touch src/main.rs && cargo build --release
 
@@ -25,6 +29,13 @@ RUN apk add --no-cache \
     tzdata
 
 COPY --from=builder /build/target/release/mkv-cleaner /usr/local/bin/mkv-cleaner
+
+ARG APP_VERSION=0.2.0
+ARG GIT_SHA=unknown
+
+LABEL org.opencontainers.image.title="mkv-cleaner" \
+      org.opencontainers.image.version="${APP_VERSION}" \
+      org.opencontainers.image.revision="${GIT_SHA}"
 
 RUN mkdir -p /data /tank/media
 

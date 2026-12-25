@@ -6,6 +6,7 @@ mod lang;
 mod mkv;
 mod planner;
 mod remux;
+mod version;
 mod webhook;
 
 use std::collections::HashSet;
@@ -53,6 +54,8 @@ async fn main() -> Result<()> {
         .init();
 
     info!(
+        version = version::VERSION,
+        git_sha = version::GIT_SHA,
         dry_run = cfg.dry_run,
         max_streams = cfg.max_streams,
         clean_scope = ?cfg.clean_scope,
