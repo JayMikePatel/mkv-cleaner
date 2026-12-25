@@ -30,13 +30,6 @@ RUN apk add --no-cache \
 
 COPY --from=builder /build/target/release/mkv-cleaner /usr/local/bin/mkv-cleaner
 
-ARG APP_VERSION=0.2.0
-ARG GIT_SHA=unknown
-
-LABEL org.opencontainers.image.title="mkv-cleaner" \
-      org.opencontainers.image.version="${APP_VERSION}" \
-      org.opencontainers.image.revision="${GIT_SHA}"
-
 RUN mkdir -p /data /tank/media
 
 ENV RUST_LOG=mkv_cleaner=info \
@@ -58,6 +51,13 @@ EXPOSE 8787
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD ["/usr/local/bin/mkv-cleaner", "--healthcheck"]
+
+ARG APP_VERSION=0.2.0
+ARG GIT_SHA=unknown
+
+LABEL org.opencontainers.image.title="mkv-cleaner" \
+      org.opencontainers.image.version="${APP_VERSION}" \
+      org.opencontainers.image.revision="${GIT_SHA}"
 
 ENTRYPOINT ["/usr/local/bin/mkv-cleaner"]
 CMD ["--serve"]
