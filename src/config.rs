@@ -14,7 +14,7 @@ pub enum CleanScope {
 #[derive(Parser, Debug, Clone)]
 #[command(
     name = "mkv-cleaner",
-    version,
+    version = crate::version::FULL_VERSION,
     about = "Lossless MKV track-stripping service using mkvmerge for Samsung Tizen 4.0 Direct Play"
 )]
 pub struct Config {

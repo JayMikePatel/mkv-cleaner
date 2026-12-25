@@ -11,7 +11,11 @@ RUN mkdir -p src && echo 'fn main() {}' > src/main.rs && \
     cargo build --release && \
     rm -rf src
 
+ARG GIT_SHA=unknown
+ENV GIT_SHA=${GIT_SHA}
+
 # Build the actual binary
+COPY build.rs ./
 COPY src ./src
 RUN touch src/main.rs && cargo build --release
 
@@ -47,6 +51,13 @@ EXPOSE 8787
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD ["/usr/local/bin/mkv-cleaner", "--healthcheck"]
+
+ARG APP_VERSION=0.2.0
+ARG GIT_SHA=unknown
+
+LABEL org.opencontainers.image.title="mkv-cleaner" \
+      org.opencontainers.image.version="${APP_VERSION}" \
+      org.opencontainers.image.revision="${GIT_SHA}"
 
 ENTRYPOINT ["/usr/local/bin/mkv-cleaner"]
 CMD ["--serve"]

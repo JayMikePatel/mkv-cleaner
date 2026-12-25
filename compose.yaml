@@ -3,6 +3,8 @@ services:
     build:
       context: .
       dockerfile: Containerfile
+      args:
+        GIT_SHA: ${GIT_SHA:-unknown}
     image: localhost/mkv-cleaner:latest
     container_name: mkv-cleaner
     restart: unless-stopped

@@ -46,3 +46,18 @@ podman compose up -d
 ### Sonarr / Radarr Webhook Setup
 - **Sonarr**: Settings → Connect → `+` → Webhook → URL: `http://host.containers.internal:8787/webhook/sonarr` (triggers: On Import, On Upgrade, On Rename).
 - **Radarr**: Settings → Connect → `+` → Webhook → URL: `http://host.containers.internal:8787/webhook/radarr` (triggers: On Import, On Upgrade, On Rename).
+
+## Versioning & Releases (SemVer)
+
+`mkv-cleaner` follows Semantic Versioning (`MAJOR.MINOR.PATCH`) with optional SemVer 2.0.0 build metadata (`+GIT_SHA`):
+
+- **Source of truth**: `version` in `Cargo.toml` (keep `APP_VERSION` in `Containerfile` in sync), with matching Git tags (`vX.Y.Z`) on `main`.
+- **Building & deploying with Git SHA**:
+  ```bash
+  GIT_SHA=$(git rev-parse --short=7 HEAD) podman compose up -d --build
+  ```
+- **Checking the running version**:
+  - HTTP health endpoint: `curl -s http://127.0.0.1:8787/health` (returns `status`, `version`, and `git_sha`)
+  - CLI: `mkv-cleaner --version` (prints `mkv-cleaner <VERSION>+<GIT_SHA>` or `<VERSION>` when unknown)
+  - Startup logs: `version` and `git_sha` fields on `"starting mkv-cleaner"`
+  - OCI image labels: `podman image inspect localhost/mkv-cleaner:latest --format '{{json .Config.Labels}}'` (`org.opencontainers.image.version` and `org.opencontainers.image.revision`)
