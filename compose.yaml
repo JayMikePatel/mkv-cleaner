@@ -3,20 +3,27 @@ services:
     build:
       context: .
       dockerfile: Containerfile
+      args:
+        GIT_SHA: ${GIT_SHA:-unknown}
     image: localhost/mkv-cleaner:latest
     container_name: mkv-cleaner
     restart: unless-stopped
+    stop_grace_period: 120s
     userns_mode: "keep-id"
-    extra_hosts:
-      - "host.containers.internal:host-gateway"
     ports:
       - "127.0.0.1:8787:8787"
+      - "10.89.0.1:8787:8787"
     env_file:
       - .env
     volumes:
-      # On RHEL with SELinux enforcing, add :Z or :z if needed for your ZFS mount context
       - /tank/media:/tank/media:rw
-      - ./data:/data:rw
+      - ./data:/data:rw,z
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/mkv-cleaner", "--healthcheck"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
     security_opt:
       - no-new-privileges:true
     logging:

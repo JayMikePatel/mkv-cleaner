@@ -1,6 +1,6 @@
 [package]
 name = "mkv-cleaner"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Lossless MKV track-stripping service using mkvmerge for Samsung Tizen 4.0 Direct Play compatibility"
 license = "MIT"

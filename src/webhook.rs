@@ -91,7 +91,14 @@ pub fn router(state: AppState) -> Router {
 }
 
 async fn health() -> (StatusCode, Json<Value>) {
-    (StatusCode::OK, Json(json!({ "status": "ok" })))
+    (
+        StatusCode::OK,
+        Json(json!({
+            "status": "ok",
+            "version": crate::version::VERSION,
+            "git_sha": crate::version::GIT_SHA,
+        })),
+    )
 }
 
 async fn handle_sonarr(
@@ -231,4 +238,18 @@ fn schedule_delayed_job(tx: mpsc::Sender<Job>, delay_secs: u64, job: Job) {
             warn!(error = %e, "failed to enqueue webhook job");
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn health_returns_version_metadata() {
+        let (status, Json(body)) = health().await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["status"], "ok");
+        assert_eq!(body["version"], crate::version::VERSION);
+        assert_eq!(body["git_sha"], crate::version::GIT_SHA);
+    }
 }

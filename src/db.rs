@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -108,5 +109,79 @@ impl StateDb {
         )
         .context("failed to upsert file state record")?;
         Ok(())
+    }
+
+    /// Delete rows whose paths are no longer present in `existing_paths`.
+    pub fn prune_missing(&self, existing_paths: &HashSet<String>) -> Result<usize> {
+        let mut conn = self.conn.lock().expect("SQLite mutex poisoned");
+        let stale: Vec<String> = {
+            let mut stmt = conn
+                .prepare("SELECT path FROM files")
+                .context("failed to prepare path scan for pruning")?;
+            let rows = stmt
+                .query_map([], |r| r.get::<_, String>(0))
+                .context("failed to query paths for pruning")?;
+            let mut to_delete = Vec::new();
+            for row in rows {
+                let p = row.context("failed to read path row")?;
+                if !existing_paths.contains(&p) {
+                    to_delete.push(p);
+                }
+            }
+            to_delete
+        };
+
+        if stale.is_empty() {
+            return Ok(0);
+        }
+
+        let tx = conn
+            .transaction()
+            .context("failed to begin prune transaction")?;
+        {
+            let mut del = tx
+                .prepare("DELETE FROM files WHERE path = ?1")
+                .context("failed to prepare prune delete statement")?;
+            for p in &stale {
+                del.execute(params![p])
+                    .context("failed to delete stale file row")?;
+            }
+        }
+        tx.commit().context("failed to commit prune transaction")?;
+        Ok(stale.len())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prunes_only_missing_paths() {
+        let mut tmp = std::env::temp_dir();
+        tmp.push(format!("mkv-cleaner-test-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&tmp);
+
+        let db = StateDb::open(&tmp).expect("open db");
+        for p in ["/media/keep.mkv", "/media/stale1.mkv", "/media/stale2.mkv"] {
+            db.upsert(&FileRecord {
+                path: p.to_string(),
+                mtime_secs: 100,
+                size_bytes: 1000,
+                status: "cleaned".to_string(),
+                streams_before: 40,
+                streams_after: 4,
+                note: "ok".to_string(),
+            })
+            .expect("upsert");
+        }
+
+        let existing: HashSet<String> = ["/media/keep.mkv".to_string()].into_iter().collect();
+        let pruned = db.prune_missing(&existing).expect("prune");
+        assert_eq!(pruned, 2);
+        assert!(db.is_unchanged_and_processed("/media/keep.mkv", 100, 1000).unwrap());
+        assert!(!db.is_unchanged_and_processed("/media/stale1.mkv", 100, 1000).unwrap());
+
+        let _ = std::fs::remove_file(&tmp);
     }
 }

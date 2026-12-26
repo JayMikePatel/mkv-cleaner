@@ -70,7 +70,7 @@ impl JellyfinClient {
         let resp = self
             .http
             .post(&url)
-            .header("X-Emby-Token", api_key)
+            .header("Authorization", format!("MediaBrowser Token=\"{}\"", api_key))
             .json(&payload)
             .send()
             .await;

@@ -6,8 +6,10 @@ mod lang;
 mod mkv;
 mod planner;
 mod remux;
+mod version;
 mod webhook;
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
@@ -16,7 +18,7 @@ use anyhow::{Context, Result, bail};
 use clap::Parser;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 use walkdir::WalkDir;
@@ -25,7 +27,7 @@ use crate::arr::ArrClient;
 use crate::config::Config;
 use crate::db::{FileRecord, StateDb};
 use crate::jellyfin::JellyfinClient;
-use crate::planner::PlanOptions;
+use crate::planner::{PlanAction, PlanOptions};
 use crate::webhook::{AppState, Job};
 
 #[derive(Debug, Default)]
@@ -52,6 +54,8 @@ async fn main() -> Result<()> {
         .init();
 
     info!(
+        version = version::VERSION,
+        git_sha = version::GIT_SHA,
         dry_run = cfg.dry_run,
         max_streams = cfg.max_streams,
         clean_scope = ?cfg.clean_scope,
@@ -88,13 +92,14 @@ async fn main() -> Result<()> {
 
     // Default: --serve mode (lightweight always-on webhook listener + daily catch-up scan).
     let (tx, mut rx) = mpsc::channel::<Job>(512);
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
     // Single serialized worker prevents concurrent multi-GB 4K remuxes from thrashing the ZFS mirror.
     let worker_cfg = cfg.clone();
     let worker_db = Arc::clone(&db);
     let worker_arr = arr.clone();
     let worker_jf = jellyfin.clone();
-    tokio::spawn(async move {
+    let worker_handle = tokio::spawn(async move {
         while let Some(job) = rx.recv().await {
             if let Err(e) = process_single_file(
                 &job.path,
@@ -110,25 +115,63 @@ async fn main() -> Result<()> {
                 error!(file = %job.path.display(), source = job.source, error = %e, "job failed");
             }
         }
+        info!("worker queue drained; exiting");
     });
 
     // Periodic daily catch-up sweep to handle any files missed during downtime.
-    if cfg.catchup_interval_hours > 0 {
+    let sched_handle = if cfg.catchup_interval_hours > 0 {
         let sched_tx = tx.clone();
         let sched_root = cfg.media_root.clone();
         let sched_arr = arr.clone();
+        let sched_db = Arc::clone(&db);
         let hours = cfg.catchup_interval_hours;
-        tokio::spawn(async move {
+        let mut sched_shutdown = shutdown_rx.clone();
+        Some(tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_secs(hours * 3600));
             // Skip immediate tick on startup so initial boot stays fast; use --scan-all for backlog.
             interval.tick().await;
             loop {
-                interval.tick().await;
+                tokio::select! {
+                    _ = sched_shutdown.changed() => {
+                        break;
+                    }
+                    _ = interval.tick() => {}
+                }
+
                 info!(media_root = %sched_root.display(), "starting scheduled catch-up scan");
                 let _ = sched_arr.refresh_cache().await;
                 let files = discover_mkv_files(&sched_root);
-                info!(count = files.len(), "enqueuing MKV files for catch-up scan");
+                let checked = files.len();
+
+                let existing_paths: HashSet<String> = files
+                    .iter()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .collect();
+                let pruned = match sched_db.prune_missing(&existing_paths) {
+                    Ok(n) => n,
+                    Err(e) => {
+                        warn!(error = %e, "failed to prune stale SQLite rows during catch-up");
+                        0
+                    }
+                };
+
+                let mut cached_skip = 0usize;
+                let mut enqueued = 0usize;
                 for path in files {
+                    if *sched_shutdown.borrow() {
+                        break;
+                    }
+                    if let Ok((mtime_secs, size_bytes)) = file_fingerprint(&path).await {
+                        let path_str = path.to_string_lossy();
+                        if matches!(
+                            sched_db.is_unchanged_and_processed(&path_str, mtime_secs, size_bytes),
+                            Ok(true)
+                        ) {
+                            cached_skip += 1;
+                            continue;
+                        }
+                    }
+
                     if sched_tx
                         .send(Job {
                             path,
@@ -140,10 +183,21 @@ async fn main() -> Result<()> {
                     {
                         break;
                     }
+                    enqueued += 1;
                 }
+
+                info!(
+                    checked = checked,
+                    cached_skip = cached_skip,
+                    enqueued = enqueued,
+                    pruned = pruned,
+                    "scheduled catch-up scan completed"
+                );
             }
-        });
-    }
+        }))
+    } else {
+        None
+    };
 
     let state = AppState {
         tx,
@@ -158,9 +212,19 @@ async fn main() -> Result<()> {
     info!(listen_addr = %cfg.listen_addr, "webhook server listening");
 
     axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown(async move {
+            shutdown_signal().await;
+            let _ = shutdown_tx.send(true);
+        })
         .await
         .context("HTTP server error")?;
+
+    // Wait for catch-up scheduler to exit and drop its sender, then drain the active worker job.
+    if let Some(handle) = sched_handle {
+        let _ = handle.await;
+    }
+    info!("waiting for active worker job to finish");
+    let _ = worker_handle.await;
 
     Ok(())
 }
@@ -256,6 +320,8 @@ async fn process_single_file(
     arr: &ArrClient,
     jellyfin: &JellyfinClient,
 ) -> Result<FileOutcome> {
+    let is_webhook = matches!(source, "sonarr-webhook" | "radarr-webhook");
+
     if !is_target_mkv(path) {
         return Ok(FileOutcome::CleanSkip);
     }
@@ -268,6 +334,9 @@ async fn process_single_file(
     let path_str = path.to_string_lossy().into_owned();
 
     if db.is_unchanged_and_processed(&path_str, mtime_secs, size_bytes)? {
+        if is_webhook {
+            info!(file = %path.display(), source = source, "webhook file already processed (cached); skipped");
+        }
         return Ok(FileOutcome::CachedSkip);
     }
 
@@ -288,7 +357,7 @@ async fn process_single_file(
         },
     );
 
-    if !plan.should_remux {
+    if plan.action == PlanAction::Skip {
         if !cfg.dry_run {
             db.upsert(&FileRecord {
                 path: path_str,
@@ -300,6 +369,14 @@ async fn process_single_file(
                 note: "already compliant".to_string(),
             })?;
         }
+        if is_webhook {
+            info!(
+                file = %path.display(),
+                source = source,
+                streams = plan.streams_before,
+                "webhook file already compliant; skipped"
+            );
+        }
         return Ok(FileOutcome::CleanSkip);
     }
 
@@ -308,6 +385,7 @@ async fn process_single_file(
         info!(
             file = %path.display(),
             source = source,
+            action = ?plan.action,
             original_lang = ?resolved_orig,
             streams_before = plan.streams_before,
             streams_after = plan.streams_after,
@@ -316,12 +394,37 @@ async fn process_single_file(
             add_eac3_compat = plan.compat_audio.is_some(),
             kept_subs = ?plan.kept_subtitle_ids,
             reasons = %reasons_joined,
-            "[DRY_RUN] would remux file"
+            "[DRY_RUN] would process file"
         );
         return Ok(FileOutcome::Processed);
     }
 
-    let final_streams = remux::execute_remux(path, &plan, cfg.max_streams).await?;
+    let exec_result = match plan.action {
+        PlanAction::PropEditOnly => remux::execute_propedit(path, &plan).await,
+        PlanAction::Remux => {
+            remux::execute_remux(path, &plan, cfg.max_streams, info.duration_secs(), size_bytes)
+                .await
+        }
+        PlanAction::Skip => unreachable!(),
+    };
+
+    let final_streams = match exec_result {
+        Ok(streams) => streams,
+        Err(e) => {
+            let err_note = format!("error: {}", e);
+            let _ = db.upsert(&FileRecord {
+                path: path_str,
+                mtime_secs,
+                size_bytes,
+                status: "error".to_string(),
+                streams_before: plan.streams_before,
+                streams_after: plan.streams_before,
+                note: err_note.chars().take(500).collect(),
+            });
+            return Err(e);
+        }
+    };
+
     let (new_mtime, new_size) = file_fingerprint(path).await?;
 
     db.upsert(&FileRecord {
