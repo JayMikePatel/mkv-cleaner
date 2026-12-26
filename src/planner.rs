@@ -449,6 +449,33 @@ mod tests {
 
     #[test]
     fn synthesizes_eac3_compat_matching_source_channels() {
+        let info_mono = MkvInfo {
+            tracks: vec![
+                mk_track(0, "video", "V_MPEGH/ISO/HEVC", "und", true, false, false, None),
+                mk_track(1, "audio", "A_DTS", "eng", true, false, false, Some(1)),
+            ],
+            ..Default::default()
+        };
+
+        let plan_mono = build_plan(
+            &info_mono,
+            &PlanOptions {
+                original_lang: Some("eng"),
+                max_streams: 32,
+                clean_scope: CleanScope::Needed,
+                add_compat_audio: true,
+                prefer_original_audio: false,
+            },
+        );
+
+        assert_eq!(plan_mono.action, PlanAction::Remux);
+        let compat_mono = plan_mono.compat_audio.expect("compat audio expected");
+        assert_eq!(compat_mono.channels, 1);
+        assert_eq!(compat_mono.encoding_profile(), ("1", "128k", "1.0"));
+        assert_eq!(compat_mono.track_name, "Compatibility EAC3 1.0 (ENG)");
+        assert_eq!(plan_mono.default_audio_track_id, None);
+        assert_eq!(plan_mono.streams_after, 3);
+
         let info_stereo = MkvInfo {
             tracks: vec![
                 mk_track(0, "video", "V_MPEGH/ISO/HEVC", "und", true, false, false, None),
